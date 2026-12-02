@@ -1,13 +1,16 @@
 import type {Actor, Asset, Audit, CaseRecord, Change, CommandContext, EventMeta, FitProfile, Slot} from './contracts.js';
 import {
-  assertFuture, assertRole, assertVersion, boolean, choice, equipmentKind, equipmentKinds,
-  fail, instant, integer, key, keys, object, present, text, addMinutes,
+  activePledge, assertFuture, assertRole, assertVersion, boolean, choice, equipmentKind,
+  equipmentKinds, fail, instant, integer, key, keys, object, present, text, addMinutes,
 } from './contracts.js';
 import type {JsonObject, Result} from './contracts.js';
 import {assetAt, caseAt, JournalStore, slotAt} from './state.js';
 import type {Pending, View} from './state.js';
 import {correctCase, expire, withdrawAsset, clearWithdrawal, redirect, cancelFitting} from './exceptions.js';
 import {checkReceipt, custodyTime} from './custody.js';
+import {
+  arrangeAlternative, cancelSuccession, confirmSuccession, decideRenewal, pledgeSuccession, requestRenewal,
+} from './succession.js';
 
 export function audit(cx: CommandContext, action: string, metadata: EventMeta): Audit {
   return {action, actor: cx.actor.id, station: cx.actor.station, at: cx.now, metadata};
@@ -92,10 +95,17 @@ function requireCase(item: CaseRecord, ...statuses: readonly CaseRecord['status'
   }
 }
 
+function assertNoActiveSuccession(item: CaseRecord): void {
+  if (activePledge(item)) {
+    fail('succession_open', 'Resolve the succession pledge before changing this case');
+  }
+}
+
 export function assess(view: View, cx: CommandContext, row: JsonObject): Pending {
   assertRole(cx.actor, 'assessor');
   const item = caseVersion(view, cx, row);
   requireCase(item, 'open', 'assessed');
+  assertNoActiveSuccession(item);
   const measurements = profile(object(row.profile));
   if (measurements.kind !== item.requestedKind) {
     return fail('kind_conflict', 'Assessment must describe the equipment requested by this case', 422);
@@ -238,6 +248,7 @@ export function reserve(view: View, cx: CommandContext, row: JsonObject): Pendin
   assertRole(cx.actor, 'intake');
   const item = caseVersion(view, cx, row);
   requireCase(item, 'assessed');
+  assertNoActiveSuccession(item);
   const asset = assetVersion(view, cx, row);
   const slot = slotVersion(view, cx, row);
   const assessment = present(item.assessment, 'Assessment');
@@ -350,8 +361,18 @@ export function acceptReturn(view: View, cx: CommandContext, row: JsonObject): P
   }
   custodyTime(cx.now, present(item.handover, 'Handover').at, 'Return');
   const receipt = checkReceipt(view, cx.actor, key(row, 'receipt'), 'returnReceipt');
+  const renewal = item.renewal?.status === 'pending'
+    ? {
+        ...item.renewal,
+        status: 'void' as const,
+        decidedAt: cx.now,
+        decidedBy: cx.actor.id,
+        decisionNote: 'equipment-returned-before-decision',
+      }
+    : item.renewal;
   const revised: CaseRecord = {
     ...item, version: item.version + 1, status: 'returning',
+    renewal,
     returnReceipt: {
       officer: cx.actor.id, at: cx.now, receipt,
       condition: choice(row, 'condition', ['clear', 'damaged', 'unknown']),
@@ -387,6 +408,7 @@ export function cancelCase(view: View, cx: CommandContext, row: JsonObject): Pen
   assertRole(cx.actor, 'intake', 'supervisor');
   const item = caseVersion(view, cx, row);
   requireCase(item, 'open', 'assessed');
+  assertNoActiveSuccession(item);
   const reason = text(row, 'reason', 500);
   const revised: CaseRecord = {
     ...item, version: item.version + 1, status: 'cancelled', closedAt: cx.now, closeReason: reason,
@@ -398,6 +420,8 @@ export const commands = {
   openCase, assess, registerAsset, inspect, sendToInspection, retire, addSlot, cancelSlot,
   reserve, release, fit, handover, acceptReturn, clearReturn, cancelCase,
   correctCase, expire, withdrawAsset, clearWithdrawal, redirect, cancelFitting,
+  pledgeSuccession, confirmSuccession, cancelSuccession, arrangeAlternative,
+  requestRenewal, decideRenewal,
 };
 
 export type Command = keyof typeof commands;

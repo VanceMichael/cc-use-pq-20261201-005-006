@@ -1,5 +1,5 @@
 import type {Asset, CaseRecord, Change, CommandContext, EventMeta, JsonObject, Slot} from './contracts.js';
-import {assertFuture, assertRole, assertVersion, choice, fail, instant, integer, key, present, text} from './contracts.js';
+import {activePledge, assertFuture, assertRole, assertVersion, choice, fail, instant, integer, key, present, text} from './contracts.js';
 import {assetAt, caseAt, slotAt} from './state.js';
 import type {Pending, View} from './state.js';
 
@@ -63,6 +63,9 @@ export function correctCase(view: View, cx: CommandContext, row: JsonObject): Pe
   if (!['open', 'assessed', 'reserved'].includes(item.status)) {
     return fail('case_state', 'Time and contact corrections must precede the fitting');
   }
+  if (activePledge(item)) {
+    return fail('succession_open', 'Resolve the succession pledge before correcting the case');
+  }
   const reason = text(row, 'reason', 500);
   const targetAt = instant(row, 'targetAt');
   const priority = choice(row, 'priority', ['routine', 'urgent']);
@@ -98,6 +101,13 @@ export function withdrawAsset(view: View, cx: CommandContext, row: JsonObject): 
   const item = current(assetAt(view, key(row, 'assetId'), cx.actor), row, 'assetVersion');
   if (item.status === 'retired' || item.withdrawal) {
     return fail('asset_state', 'Only an active asset can be newly withdrawn');
+  }
+  for (const candidate of view.cases.values()) {
+    const pledge = activePledge(candidate);
+    if (pledge && candidate.station === cx.actor.station && pledge.assetId === item.id) {
+      return fail('succession_open',
+        'Cancel the succession or arrange an alternative before withdrawing the pledged equipment');
+    }
   }
   const withdrawal = {
     code: key(row, 'notice'),
@@ -153,6 +163,9 @@ export function redirect(view: View, cx: CommandContext, row: JsonObject): Pendi
   const item = current(caseAt(view, key(row, 'caseId'), cx.actor), row, 'caseVersion');
   if (!['open', 'assessed', 'reserved'].includes(item.status)) {
     return fail('case_state', 'A case can only be redirected before a fitting');
+  }
+  if (activePledge(item)) {
+    return fail('succession_open', 'Resolve the succession pledge before redirecting the case');
   }
   const newStation = key(row, 'station');
   const hasStaff = [...view.slots.values()].some(slot =>

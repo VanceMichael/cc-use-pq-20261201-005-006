@@ -9,6 +9,7 @@ import type {JournalStore} from './state.js';
 import {allocationWorklist, assetHistory, exceptionDesk, stationActivity} from './reporting.js';
 import {inventoryCapacity, previewSchedule} from './schedule.js';
 import {custodyDesk, receiptLookup} from './custody.js';
+import {successionBoard} from './succession.js';
 
 interface StaffEntry {
   readonly hash: Buffer;
@@ -161,6 +162,9 @@ function getRoute(store: JournalStore, actor: Actor, url: URL, now: string): unk
   }
   if (url.pathname === '/custody') {
     return custodyDesk(view, actor, now);
+  }
+  if (url.pathname === '/successions') {
+    return successionBoard(view, actor, now);
   }
   const receipt = /^\/custody\/receipts\/([^/]+)$/.exec(url.pathname)?.[1];
   if (receipt) {

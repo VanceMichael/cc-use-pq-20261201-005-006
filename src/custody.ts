@@ -1,10 +1,17 @@
 import type {Actor, CaseRecord} from './contracts.js';
-import {assertRole, fail, present} from './contracts.js';
+import {activePledge, assertRole, effectiveDueAt, fail, present} from './contracts.js';
 import type {View} from './state.js';
 
 type ReceiptKind = 'handover' | 'returnReceipt';
 
 const receiptKinds = ['handover', 'returnReceipt'] as const;
+
+interface ImpactedSuccession {
+  readonly caseId: string;
+  readonly slotId: string;
+  readonly slotStartsAt: string;
+  readonly expectedReadyAt: string;
+}
 
 interface CustodyItem {
   readonly caseId: string;
@@ -13,7 +20,12 @@ interface CustodyItem {
   readonly serial: string;
   readonly handoverReceipt: string;
   readonly handedOverAt: string;
+  readonly originalDueAt: string;
+  readonly agreedDueAt?: string;
   readonly dueAt: string;
+  readonly renewalStatus?: string;
+  readonly renewalRequestedDueAt?: string;
+  readonly impactedSuccessions: readonly ImpactedSuccession[];
   readonly returnedAt?: string;
   readonly returnReceipt?: string;
   readonly recordedCondition?: string;
@@ -80,7 +92,21 @@ export function custodyDesk(view: View, actor: Actor, at: string) {
     const handed = present(item.handover, 'Handover record');
     const asset = present(view.assets.get(present(item.hold, 'Allocation').assetId), 'Asset');
     const returned = item.returnReceipt;
-    const status = returned ? 'awaiting-inspection' : handed.dueAt <= at ? 'overdue' : 'awaiting-return';
+    const dueAt = present(effectiveDueAt(item), 'Handover due date');
+    const status = returned ? 'awaiting-inspection' : dueAt <= at ? 'overdue' : 'awaiting-return';
+    const impactedSuccessions: ImpactedSuccession[] = [];
+    for (const candidate of view.cases.values()) {
+      const pledge = activePledge(candidate);
+      if (pledge && candidate.station === item.station && pledge.assetId === asset.id) {
+        const slot = present(view.slots.get(pledge.slotId), 'Pledged appointment');
+        impactedSuccessions.push({
+          caseId: candidate.id,
+          slotId: slot.id,
+          slotStartsAt: slot.startsAt,
+          expectedReadyAt: pledge.expectedReadyAt,
+        });
+      }
+    }
     items.push({
       caseId: item.id,
       caseVersion: item.version,
@@ -88,7 +114,12 @@ export function custodyDesk(view: View, actor: Actor, at: string) {
       serial: asset.serial,
       handoverReceipt: handed.receipt,
       handedOverAt: handed.at,
-      dueAt: handed.dueAt,
+      originalDueAt: handed.dueAt,
+      agreedDueAt: handed.agreedDueAt,
+      dueAt,
+      renewalStatus: item.renewal?.status,
+      renewalRequestedDueAt: item.renewal?.requestedDueAt,
+      impactedSuccessions,
       returnedAt: returned?.at,
       returnReceipt: returned?.receipt,
       recordedCondition: returned?.condition,

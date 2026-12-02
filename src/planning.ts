@@ -1,5 +1,5 @@
 import type {Actor, Asset, CaseRecord, EquipmentKind, Slot} from './contracts.js';
-import {assertRole, fail} from './contracts.js';
+import {activePledge, assertRole, effectiveDueAt, fail} from './contracts.js';
 import {mismatch} from './station.js';
 import type {View} from './state.js';
 import {caseAt} from './state.js';
@@ -137,6 +137,8 @@ export interface WorkCard {
   readonly nextAction: string;
   readonly deadline: string;
   readonly overdue: boolean;
+  readonly renewalStatus?: string;
+  readonly successionStatus?: string;
 }
 
 function workCard(item: CaseRecord, at: string): WorkCard {
@@ -148,7 +150,7 @@ function workCard(item: CaseRecord, at: string): WorkCard {
       nextAction = 'assess';
       break;
     case 'assessed':
-      nextAction = 'find-equipment-and-appointment';
+      nextAction = activePledge(item) ? 'confirm-succession' : 'find-equipment-and-appointment';
       break;
     case 'reserved':
       nextAction = 'record-fitting-or-release';
@@ -158,8 +160,8 @@ function workCard(item: CaseRecord, at: string): WorkCard {
       nextAction = 'record-handover';
       break;
     case 'on-loan':
-      nextAction = 'receive-equipment';
-      deadline = item.handover?.dueAt ?? deadline;
+      nextAction = item.renewal?.status === 'pending' ? 'review-renewal' : 'receive-equipment';
+      deadline = effectiveDueAt(item) ?? deadline;
       break;
     case 'returning':
       nextAction = 'check-return';
@@ -171,6 +173,8 @@ function workCard(item: CaseRecord, at: string): WorkCard {
     id: item.id, status, priority: item.priority, targetAt: item.targetAt,
     kind: item.requestedKind, openedAt: item.openedAt, version: item.version,
     nextAction, deadline, overdue: nextAction !== 'none' && deadline <= at,
+    renewalStatus: item.renewal?.status,
+    successionStatus: item.succession?.status,
   };
 }
 
@@ -199,6 +203,24 @@ export function caseDetail(view: View, actor: Actor, id: string, at: string) {
   const item = caseAt(view, id, actor);
   const {reference, contactChannel, district} = item.applicant;
   const contact = actor.role === 'intake' || actor.role === 'dispatch';
+  const impactedSuccessions = item.status === 'on-loan' || item.status === 'returning'
+    ? [...view.cases.values()].flatMap(candidate => {
+        const pledge = activePledge(candidate);
+        if (!pledge || candidate.station !== item.station || pledge.borrowerCaseId !== item.id) {
+          return [];
+        }
+        const slot = view.slots.get(pledge.slotId);
+        return [{
+          caseId: candidate.id,
+          pledgeStatus: pledge.status,
+          assetId: pledge.assetId,
+          slotId: pledge.slotId,
+          slotStartsAt: slot?.startsAt,
+          promisedReturnAt: pledge.promisedReturnAt,
+          expectedReadyAt: pledge.expectedReadyAt,
+        }];
+      })
+    : [];
   return {
     ...workCard(item, at),
     applicant: contact ? {reference, contactChannel, district} : {reference, district},
@@ -207,6 +229,9 @@ export function caseDetail(view: View, actor: Actor, id: string, at: string) {
     fitting: item.fitting,
     handover: item.handover,
     returnReceipt: item.returnReceipt,
+    renewal: item.renewal,
+    succession: item.succession,
+    impactedSuccessions,
     closedAt: item.closedAt,
     closeReason: item.closeReason,
   };
@@ -217,13 +242,18 @@ export function stationInventory(view: View, actor: Actor) {
   return [...view.assets.values()]
     .filter(item => item.station === actor.station)
     .sort((left, right) => left.kind.localeCompare(right.kind) || natural.compare(left.id, right.id))
-    .map(item => ({
-      id: item.id, serial: item.serial, kind: item.kind, status: item.status,
-      version: item.version, widthMm: item.widthMm, loadKg: item.loadKg,
-      features: item.features, inspectedAt: item.inspectedAt,
-      availableSince: item.availableSince, caseId: item.caseId,
-      withdrawal: item.withdrawal,
-    }));
+    .map(item => {
+      const pledgedTo = [...view.cases.values()].find(candidate =>
+        activePledge(candidate)?.assetId === item.id && candidate.station === item.station)?.id;
+      return {
+        id: item.id, serial: item.serial, kind: item.kind, status: item.status,
+        version: item.version, widthMm: item.widthMm, loadKg: item.loadKg,
+        features: item.features, inspectedAt: item.inspectedAt,
+        availableSince: item.availableSince, caseId: item.caseId,
+        pledgedTo,
+        withdrawal: item.withdrawal,
+      };
+    });
 }
 
 export function stationCalendar(view: View, actor: Actor, from: string, until: string) {

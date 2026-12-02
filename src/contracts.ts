@@ -18,7 +18,7 @@ export type AssetStatus =
   | 'inspection'
   | 'maintenance'
   | 'retired';
-export type SlotStatus = 'available' | 'held' | 'used' | 'cancelled';
+export type SlotStatus = 'available' | 'pledged' | 'held' | 'used' | 'cancelled';
 
 export interface Actor {
   readonly id: string;
@@ -66,6 +66,7 @@ export interface Handover {
   readonly officer: string;
   readonly at: string;
   readonly dueAt: string;
+  readonly agreedDueAt?: string;
   readonly receipt: string;
 }
 
@@ -83,6 +84,36 @@ export interface Withdrawal {
   readonly requestedBy: string;
 }
 
+export type RenewalStatus = 'pending' | 'approved' | 'rejected' | 'void';
+
+export interface RenewalRequest {
+  readonly requestedAt: string;
+  readonly officer: string;
+  readonly requestedDueAt: string;
+  readonly reason: string;
+  readonly status: RenewalStatus;
+  readonly decidedAt?: string;
+  readonly decidedBy?: string;
+  readonly decisionNote?: string;
+}
+
+export type SuccessionStatus = 'pledged' | 'confirmed' | 'replaced' | 'cancelled';
+
+export interface SuccessionPledge {
+  readonly assetId: string;
+  readonly slotId: string;
+  readonly borrowerCaseId: string;
+  readonly assessmentRevision: number;
+  readonly promisedReturnAt: string;
+  readonly inspectionMinutes: number;
+  readonly expectedReadyAt: string;
+  readonly madeAt: string;
+  readonly status: SuccessionStatus;
+  readonly confirmedAt?: string;
+  readonly resolvedAt?: string;
+  readonly outcomeNote?: string;
+}
+
 export interface CaseRecord {
   readonly id: string;
   readonly applicant: Applicant;
@@ -98,6 +129,8 @@ export interface CaseRecord {
   readonly fitting?: Fitting;
   readonly handover?: Handover;
   readonly returnReceipt?: ReturnReceipt;
+  readonly renewal?: RenewalRequest;
+  readonly succession?: SuccessionPledge;
   readonly closedAt?: string;
   readonly closeReason?: string;
 }
@@ -262,6 +295,16 @@ export function instant(row: JsonObject, field: string): string {
 
 export function addMinutes(at: string, minutes: number): string {
   return new Date(Date.parse(at) + minutes * 60_000).toISOString();
+}
+
+export function effectiveDueAt(item: {handover?: Handover}): string | undefined {
+  const handover = item.handover;
+  return handover ? handover.agreedDueAt ?? handover.dueAt : undefined;
+}
+
+export function activePledge(item: {succession?: SuccessionPledge}): SuccessionPledge | undefined {
+  const pledge = item.succession;
+  return pledge && pledge.status === 'pledged' ? pledge : undefined;
 }
 
 export function assertRole(actor: Actor, ...roles: readonly StaffRole[]): void {

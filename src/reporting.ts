@@ -1,5 +1,5 @@
 import type {Actor, Asset, Audit, CaseRecord, EquipmentKind, Slot} from './contracts.js';
-import {assertRole, equipmentKinds, fail} from './contracts.js';
+import {assertRole, effectiveDueAt, equipmentKinds, fail} from './contracts.js';
 import {candidatePlans} from './planning.js';
 import type {TraceEntry, View} from './state.js';
 
@@ -176,10 +176,15 @@ function expiredReservations(cases: readonly CaseRecord[], at: string) {
 
 function lateLoans(cases: readonly CaseRecord[], at: string) {
   return cases.flatMap(item => {
-    if (item.status !== 'on-loan' || !item.handover || item.handover.dueAt > at) {
+    const dueAt = effectiveDueAt(item);
+    if (item.status !== 'on-loan' || !dueAt || dueAt > at) {
       return [];
     }
-    return [{id: item.id, dueAt: item.handover.dueAt, assetId: item.hold?.assetId}];
+    return [{
+      id: item.id, dueAt, originalDueAt: item.handover?.dueAt,
+      agreedDueAt: item.handover?.agreedDueAt, renewalStatus: item.renewal?.status,
+      assetId: item.hold?.assetId,
+    }];
   }).sort((a, b) => a.dueAt.localeCompare(b.dueAt) || compareId(a, b));
 }
 

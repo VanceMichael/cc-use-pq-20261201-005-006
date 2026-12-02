@@ -113,6 +113,33 @@ function validateLinks(view: View): void {
       throw new Error('Appointment and case disagree: ' + item.id);
     }
   }
+  for (const item of view.cases.values()) {
+    const pledge = item.succession;
+    if (!pledge || pledge.status !== 'pledged') {
+      continue;
+    }
+    const pledgedAsset = present(view.assets.get(pledge.assetId), 'Pledged asset');
+    const pledgedSlot = present(view.slots.get(pledge.slotId), 'Pledged appointment');
+    if (pledgedAsset.station !== item.station || pledgedSlot.station !== item.station) {
+      throw new Error('Succession pledge crosses stations: ' + item.id);
+    }
+    if (pledgedSlot.status !== 'pledged' || pledgedSlot.caseId !== item.id) {
+      throw new Error('Pledged appointment points to unrelated records: ' + item.id);
+    }
+    if (!item.assessment || item.assessment.revision !== pledge.assessmentRevision) {
+      throw new Error('Succession pledge lost assessment revision: ' + item.id);
+    }
+    const borrower = present(view.cases.get(pledge.borrowerCaseId), 'Borrowing case');
+    if (borrower.station !== item.station) {
+      throw new Error('Succession pledge is not attached to a loan at this station: ' + item.id);
+    }
+    if (pledgedAsset.status === 'on-loan' && pledgedAsset.caseId !== borrower.id) {
+      throw new Error('Pledged loan asset points to another case: ' + item.id);
+    }
+    if (pledgedAsset.status === 'available' && pledgedAsset.caseId) {
+      throw new Error('Pledged alternative asset must be free: ' + item.id);
+    }
+  }
   for (const asset of view.assets.values()) {
     if (asset.caseId) {
       const item = view.cases.get(asset.caseId);
@@ -124,6 +151,12 @@ function validateLinks(view: View): void {
     }
   }
   for (const slot of view.slots.values()) {
+    if (slot.status === 'pledged') {
+      const item = slot.caseId ? view.cases.get(slot.caseId) : undefined;
+      if (!item?.succession || item.succession.status !== 'pledged' || item.succession.slotId !== slot.id) {
+        throw new Error('Pledged appointment has no active succession: ' + slot.id);
+      }
+    }
     if (slot.status === 'held' && (!slot.caseId || view.cases.get(slot.caseId)?.hold?.slotId !== slot.id)) {
       throw new Error('Reserved appointment has no active allocation: ' + slot.id);
     }
